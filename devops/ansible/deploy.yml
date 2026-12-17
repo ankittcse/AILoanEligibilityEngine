@@ -1,0 +1,174 @@
+---
+- name: Configure and deploy HomeLoanAI on Ubuntu 24.04
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    root: "{{ playbook_dir }}/../.."
+    gemini: "{{ lookup('env', 'GEMINI_API_KEY') }}"
+    password: "{{ lookup('env', 'NAGIOS_PASSWORD') }}"
+  tasks:
+    - name: Require a new API key and dashboard password
+      ansible.builtin.assert:
+        that:
+          - gemini is match('^[A-Za-z0-9_-]+$')
+          - password | length >= 12
+      no_log: true
+
+    - name: Wait for SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Wait for Ubuntu setup
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Bootstrap Puppet
+      ansible.builtin.apt:
+        name: puppet-agent
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Copy Puppet manifest
+      ansible.builtin.copy:
+        src: ../puppet/site.pp
+        dest: /root/homeloan.pp
+        mode: "0600"
+
+    - name: Apply server configuration
+      ansible.builtin.command: puppet apply --detailed-exitcodes /root/homeloan.pp
+      register: puppet
+      changed_when: puppet.rc == 2
+      failed_when: puppet.rc not in [0, 2]
+
+    - name: Configure dashboard credentials
+      ansible.builtin.command: htpasswd -iBc /etc/apache2/homeloan.users nagiosadmin
+      args:
+        stdin: "{{ password }}"
+      no_log: true
+
+    - name: Restrict password file
+      ansible.builtin.file:
+        path: /etc/apache2/homeloan.users
+        group: www-data
+        mode: "0640"
+
+    - name: Protect Nagios pages and CGI
+      ansible.builtin.copy:
+        dest: /etc/apache2/conf-enabled/zz-homeloan.conf
+        mode: "0644"
+        content: |
+          <LocationMatch "^/(nagios4|cgi-bin/nagios4)(/|$)">
+              AuthType Basic
+              AuthName "HomeLoanAI"
+              AuthUserFile /etc/apache2/homeloan.users
+              Require user nagiosadmin
+          </LocationMatch>
+
+    - name: Enable CGI for dashboard
+      ansible.builtin.command: a2enmod cgid
+      args:
+        creates: /etc/apache2/mods-enabled/cgid.load
+
+    - name: Enable Nagios Apache configuration
+      ansible.builtin.command: a2enconf nagios4-cgi
+      args:
+        creates: /etc/apache2/conf-enabled/nagios4-cgi.conf
+
+    - name: Check Apache configuration
+      ansible.builtin.command: apache2ctl configtest
+      changed_when: false
+
+    - name: Activate dashboard
+      ansible.builtin.service:
+        name: apache2
+        state: restarted
+
+    - name: Create temporary source directory
+      ansible.builtin.tempfile:
+        state: directory
+        path: /opt/homeloan
+      register: staging
+
+    - name: Allocate local archive
+      ansible.builtin.tempfile:
+        suffix: .tar.gz
+      register: local_file
+      delegate_to: localhost
+      become: false
+
+    - name: Deploy committed source
+      block:
+        - name: Create archive on controller
+          ansible.builtin.command:
+            argv: [git, archive, --format=tar.gz, -o, "{{ local_file.path }}", HEAD, ., ":(exclude).env*"]
+            chdir: "{{ root }}"
+          delegate_to: localhost
+          become: false
+
+        - name: Unpack source
+          ansible.builtin.unarchive:
+            src: "{{ local_file.path }}"
+            dest: "{{ staging.path }}"
+
+        - name: Build and start services
+          ansible.builtin.command: docker compose -p homeloan up -d --build
+          args:
+            chdir: "{{ staging.path }}"
+          environment:
+            GEMINI_API_KEY: "{{ gemini }}"
+            VITE_SUPABASE_URL: "{{ lookup('env', 'VITE_SUPABASE_URL') }}"
+            VITE_SUPABASE_ANON_KEY: "{{ lookup('env', 'VITE_SUPABASE_ANON_KEY') }}"
+          no_log: true
+      always:
+        - name: Delete temporary source
+          ansible.builtin.file:
+            path: "{{ staging.path }}"
+            state: absent
+        - name: Remove controller archive
+          ansible.builtin.file:
+            path: "{{ local_file.path }}"
+            state: absent
+          delegate_to: localhost
+          become: false
+
+    - name: Verify web and proxy responses
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:4173{{ item.path }}"
+        status_code: "{{ item.status }}"
+        return_content: true
+      loop:
+        - { path: /, status: 200, marker: Loan Eligibility Calculator }
+        - { path: /api/gemini, status: 404, marker: Cannot GET /api/gemini }
+      register: probe
+      until: item.marker in (probe.content | default(''))
+      retries: 12
+      delay: 5
+
+    - name: Install monitoring checks
+      ansible.builtin.copy:
+        src: ../nagios/homeloan.cfg
+        dest: /etc/nagios4/conf.d/homeloan.cfg
+        mode: "0644"
+
+    - name: Validate Nagios configuration
+      ansible.builtin.command: /usr/sbin/nagios4 -v /etc/nagios4/nagios.cfg
+      changed_when: false
+
+    - name: Activate monitoring
+      ansible.builtin.service:
+        name: nagios4
+        state: restarted
+
+    - name: Check dashboard requires authentication
+      ansible.builtin.uri:
+        url: http://127.0.0.1/nagios4/
+        status_code: 401
+
+    - name: Test dashboard login
+      ansible.builtin.uri:
+        url: http://127.0.0.1/nagios4/
+        url_username: nagiosadmin
+        url_password: "{{ password }}"
+        force_basic_auth: true
+      no_log: true

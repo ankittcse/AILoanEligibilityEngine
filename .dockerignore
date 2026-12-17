@@ -1,0 +1,12 @@
+.git
+.github
+.env*
+**/.env*
+node_modules
+dist
+*.pem
+*.key
+devops
+!devops/nginx.conf
+docker-compose.yml
+*.pdf

@@ -1,22 +1,20 @@
 services:
   backend:
-    build: .
-    container_name: backend
-    command: node server.js
-    ports:
-      - "5000:5000"
+    build:
+      context: .
+      target: backend
     environment:
-<<<<<<< HEAD
-      - VITE_GEMINI_API_KEY=AIzaSyBlwN7kJrhSV6xCtGut9GeN4vYYhUEOfUw
-=======
-      - VITE_GEMINI_API_KEY=AIzaSyDn9eQea9xu6ZQMPVTjAEQilZtS7AO0zNs
->>>>>>> eed69394807e552815bb2dee00f16b7efbb9ad01
-
+      VITE_GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY for the backend}
+    restart: unless-stopped
   frontend:
-    build: .
-    container_name: frontend
-    command: npm run dev -- --host 0.0.0.0 --port 4173
+    build:
+      context: .
+      target: frontend
+      args:
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:-}
     ports:
-      - "4173:4173"
+      - "127.0.0.1:4173:80"
     depends_on:
       - backend
+    restart: unless-stopped
