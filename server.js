@@ -35,14 +35,11 @@ app.post('/api/gemini', async (req, res) => {
       })),
     };
 
-    // UPDATED MODEL: gemini-1.5-flash is retired. Using gemini-2.5-flash (2026 standard)
-    const url = `https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent?key=${geminiKey}`;
-    
-    console.log("Calling Gemini API (gemini-2.5-flash)...");
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent';
 
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
       body: JSON.stringify(geminiPayload),
     });
 

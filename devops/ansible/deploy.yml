@@ -7,82 +7,121 @@
     root: "{{ playbook_dir }}/../.."
     gemini: "{{ lookup('env', 'GEMINI_API_KEY') }}"
     password: "{{ lookup('env', 'NAGIOS_PASSWORD') }}"
+    frontend_mode: "{{ frontend_only | default(false) | bool }}"
+    backend_mode: "{{ backend_only | default(false) | bool }}"
   tasks:
-    - name: Require a new API key and dashboard password
+    - name: Select at most one partial deployment
+      ansible.builtin.assert:
+        that: not (frontend_mode and backend_mode)
+
+    - name: Require one non-duplicated Gemini key
+      when: not frontend_mode
       ansible.builtin.assert:
         that:
-          - gemini is match('^[A-Za-z0-9_-]+$')
-          - password | length >= 12
+          - gemini is match('^[A-Za-z0-9_.-]+$')
+          - gemini[:(gemini | length // 2)] != gemini[(gemini | length // 2):]
       no_log: true
 
-    - name: Wait for SSH
-      ansible.builtin.wait_for_connection:
-        timeout: 300
-
-    - name: Wait for Ubuntu setup
-      ansible.builtin.command: cloud-init status --wait
+    - name: Validate Supabase project URL and public key before building
+      when: not backend_mode
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import base64, json, re, sys
+            url, key = json.load(sys.stdin)
+            if not re.fullmatch(r'https://[a-zA-Z0-9.-]+/?', url):
+                sys.exit(1)
+            if not re.fullmatch(r'sb_publishable_[a-zA-Z0-9_-]+', key):
+                header, payload, signature = key.split('.')
+                claims = json.loads(base64.urlsafe_b64decode(payload + '==='))
+                if claims.get('role') != 'anon':
+                    sys.exit(1)
+        stdin: >-
+          {{ [lookup('env', 'VITE_SUPABASE_URL'), lookup('env', 'VITE_SUPABASE_ANON_KEY')] | to_json }}
+      delegate_to: localhost
+      become: false
       changed_when: false
-
-    - name: Bootstrap Puppet
-      ansible.builtin.apt:
-        name: puppet-agent
-        update_cache: true
-        cache_valid_time: 3600
-
-    - name: Copy Puppet manifest
-      ansible.builtin.copy:
-        src: ../puppet/site.pp
-        dest: /root/homeloan.pp
-        mode: "0600"
-
-    - name: Apply server configuration
-      ansible.builtin.command: puppet apply --detailed-exitcodes /root/homeloan.pp
-      register: puppet
-      changed_when: puppet.rc == 2
-      failed_when: puppet.rc not in [0, 2]
-
-    - name: Configure dashboard credentials
-      ansible.builtin.command: htpasswd -iBc /etc/apache2/homeloan.users nagiosadmin
-      args:
-        stdin: "{{ password }}"
       no_log: true
 
-    - name: Restrict password file
-      ansible.builtin.file:
-        path: /etc/apache2/homeloan.users
-        group: www-data
-        mode: "0640"
+    - name: Prepare the host for a full deployment
+      when: not (frontend_mode or backend_mode)
+      block:
+        - name: Require a dashboard password
+          ansible.builtin.assert:
+            that:
+              - password | length >= 12
+          no_log: true
 
-    - name: Protect Nagios pages and CGI
-      ansible.builtin.copy:
-        dest: /etc/apache2/conf-enabled/zz-homeloan.conf
-        mode: "0644"
-        content: |
-          <LocationMatch "^/(nagios4|cgi-bin/nagios4)(/|$)">
-              AuthType Basic
-              AuthName "HomeLoanAI"
-              AuthUserFile /etc/apache2/homeloan.users
-              Require user nagiosadmin
-          </LocationMatch>
+        - name: Wait for SSH
+          ansible.builtin.wait_for_connection:
+            timeout: 300
 
-    - name: Enable CGI for dashboard
-      ansible.builtin.command: a2enmod cgid
-      args:
-        creates: /etc/apache2/mods-enabled/cgid.load
+        - name: Wait for Ubuntu setup
+          ansible.builtin.command: cloud-init status --wait
+          changed_when: false
 
-    - name: Enable Nagios Apache configuration
-      ansible.builtin.command: a2enconf nagios4-cgi
-      args:
-        creates: /etc/apache2/conf-enabled/nagios4-cgi.conf
+        - name: Bootstrap Puppet
+          ansible.builtin.apt:
+            name: puppet-agent
+            update_cache: true
+            cache_valid_time: 3600
 
-    - name: Check Apache configuration
-      ansible.builtin.command: apache2ctl configtest
-      changed_when: false
+        - name: Copy Puppet manifest
+          ansible.builtin.copy:
+            src: ../puppet/site.pp
+            dest: /root/homeloan.pp
+            mode: "0600"
 
-    - name: Activate dashboard
-      ansible.builtin.service:
-        name: apache2
-        state: restarted
+        - name: Apply server configuration
+          ansible.builtin.command: puppet apply --detailed-exitcodes /root/homeloan.pp
+          register: puppet
+          changed_when: puppet.rc == 2
+          failed_when: puppet.rc not in [0, 2]
+
+        - name: Configure dashboard credentials
+          ansible.builtin.command: htpasswd -iBc /etc/apache2/homeloan.users nagiosadmin
+          args:
+            stdin: "{{ password }}"
+          no_log: true
+
+        - name: Restrict password file
+          ansible.builtin.file:
+            path: /etc/apache2/homeloan.users
+            group: www-data
+            mode: "0640"
+
+        - name: Protect Nagios pages and CGI
+          ansible.builtin.copy:
+            dest: /etc/apache2/conf-enabled/zz-homeloan.conf
+            mode: "0644"
+            content: |
+              <LocationMatch "^/(nagios4|cgi-bin/nagios4)(/|$)">
+                  AuthType Basic
+                  AuthName "HomeLoanAI"
+                  AuthUserFile /etc/apache2/homeloan.users
+                  Require user nagiosadmin
+              </LocationMatch>
+
+        - name: Enable CGI for dashboard
+          ansible.builtin.command: a2enmod cgid
+          args:
+            creates: /etc/apache2/mods-enabled/cgid.load
+
+        - name: Enable Nagios Apache configuration
+          ansible.builtin.command: a2enconf nagios4-cgi
+          args:
+            creates: /etc/apache2/conf-enabled/nagios4-cgi.conf
+
+        - name: Check Apache configuration
+          ansible.builtin.command: apache2ctl configtest
+          changed_when: false
+
+        - name: Activate dashboard
+          ansible.builtin.service:
+            name: apache2
+            state: restarted
 
     - name: Create temporary source directory
       ansible.builtin.tempfile:
@@ -112,11 +151,14 @@
             dest: "{{ staging.path }}"
 
         - name: Build and start services
-          ansible.builtin.command: docker compose -p homeloan up -d --build
+          ansible.builtin.command: >-
+            docker compose -p homeloan up -d --build
+            {{ '--no-deps frontend' if frontend_mode else ('--no-deps backend' if backend_mode else '') }}
           args:
             chdir: "{{ staging.path }}"
           environment:
-            GEMINI_API_KEY: "{{ gemini }}"
+            # Compose interpolates backend variables even when only building the frontend.
+            GEMINI_API_KEY: "{{ 'unused' if (frontend_only | default(false) | bool) else gemini }}"
             VITE_SUPABASE_URL: "{{ lookup('env', 'VITE_SUPABASE_URL') }}"
             VITE_SUPABASE_ANON_KEY: "{{ lookup('env', 'VITE_SUPABASE_ANON_KEY') }}"
           no_log: true
@@ -144,6 +186,10 @@
       until: item.marker in (probe.content | default(''))
       retries: 12
       delay: 5
+
+    - name: Finish partial deployment without changing monitoring
+      ansible.builtin.meta: end_play
+      when: frontend_mode or backend_mode
 
     - name: Install monitoring checks
       ansible.builtin.copy:
