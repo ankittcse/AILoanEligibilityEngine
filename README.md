@@ -28,8 +28,8 @@
 - Gemini API (Google AI)
 
 ### DevOps
-- Docker & Docker Compose
-- GitHub Actions (CI/CD)
+- [INT333 deployment guide](devops/README.md) — Terraform, AWS EC2, Puppet, Ansible and Nagios Core
+- Docker Compose and GitHub Actions
 
 ### Authentication
 - Supabase
@@ -40,7 +40,7 @@
 
 
 frontend → React App (Port 4173)
-backend → Express Server (Port 5000)
+backend → Express Server (internal port 5000)
 
 
 ---
@@ -48,7 +48,11 @@ backend → Express Server (Port 5000)
 ## ⚡ Quick Start (Docker – Recommended)
 
 ```bash
+# Bash, from the repository root. Use a fresh key.
+read -rsp "Gemini key: " GEMINI_API_KEY && echo
+export GEMINI_API_KEY
 docker compose up --build
+```
 
 👉 Open:
 
@@ -82,8 +86,7 @@ If no API key is provided:
 
 App still works
 AI responses are simulated
-🐳 Docker Setup (Production Style)
-docker compose up --build
+🐳 For Docker, use the quick start above. GEMINI_API_KEY is mapped into the backend only.
 🔄 CI/CD Pipeline
 Auto build on push
 Docker image creation
@@ -97,7 +100,7 @@ User → Frontend (React)
 Real-world full-stack architecture
 Clean separation of frontend & backend
 Docker-based scalable deployment
-API proxy handling via Vite
+API proxy via Nginx in Docker and Vite during development
 Production-ready structure
 🧑‍💻 Author
 
@@ -107,4 +110,3 @@ Passionate about AI, Cloud & DevOps 🚀
 ⭐ If you like this project
 
 Give it a ⭐ on GitHub and support!
-
