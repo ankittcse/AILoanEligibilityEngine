@@ -25,9 +25,12 @@ Wait for SSH and verify the host fingerprint against the EC2 console system log 
 
 ## 2. Configure and deploy
 
-Revoke the keys previously committed to Compose. Use a new key, and keep it out of Git and frontend builds. Export VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY if using Supabase. Only use the public anon key. The backend receives GEMINI_API_KEY under the environment name expected by server.js. Docker administrators can inspect container variables.
+Revoke the keys previously committed to Compose. Use a new key, and keep it out of Git and frontend builds. The app initializes Supabase on startup. Both build inputs are required. Use a publishable key or a legacy anon key. The backend receives GEMINI_API_KEY under the environment name expected by server.js. Docker administrators can inspect container variables.
 
 ```bash
+read -rp "Supabase project URL: " VITE_SUPABASE_URL
+read -rsp "Supabase publishable key: " VITE_SUPABASE_ANON_KEY && echo
+export VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY
 read -rsp "New Gemini key: " GEMINI_API_KEY && echo
 read -rsp "Nagios password (12+ characters): " NAGIOS_PASSWORD && echo
 export GEMINI_API_KEY NAGIOS_PASSWORD
@@ -36,6 +39,12 @@ unset GEMINI_API_KEY NAGIOS_PASSWORD
 ```
 
 Rerun this step after committing updates. Ansible sends HEAD, so local uncommitted edits are excluded. The temporary source is removed after the build. Containers restart on reboot.
+
+For a frontend-only rebuild on an existing installation, export the two Supabase values above and run the following from the controller. This skips server setup, backend replacement and Nagios changes. Verify rendering in a browser after deployment because the HTTP checks do not execute JavaScript.
+
+```bash
+ansible-playbook -i "$IP," -u ubuntu --private-key "$KEY" devops/ansible/deploy.yml -e frontend_only=true
+```
 
 ## 3. Demonstrate and monitor
 
