@@ -15,7 +15,7 @@
           - -c
           - |
             import base64, json, re, sys
-            url, key = sys.stdin.read().splitlines()
+            url, key = json.load(sys.stdin)
             if not re.fullmatch(r'https://[a-zA-Z0-9.-]+/?', url):
                 sys.exit(1)
             if not re.fullmatch(r'sb_publishable_[a-zA-Z0-9_-]+', key):
@@ -23,9 +23,8 @@
                 claims = json.loads(base64.urlsafe_b64decode(payload + '==='))
                 if claims.get('role') != 'anon':
                     sys.exit(1)
-        stdin: |
-          {{ lookup('env', 'VITE_SUPABASE_URL') }}
-          {{ lookup('env', 'VITE_SUPABASE_ANON_KEY') }}
+        stdin: >-
+          {{ [lookup('env', 'VITE_SUPABASE_URL'), lookup('env', 'VITE_SUPABASE_ANON_KEY')] | to_json }}
       delegate_to: localhost
       become: false
       changed_when: false
